@@ -15,6 +15,11 @@ Singleton {
     readonly property string city: Config.options.bar.weather.city
     readonly property bool useUSCS: Config.options.bar.weather.useUSCS
     property bool gpsActive: Config.options.bar.weather.enableGPS
+    // The first fetch often runs before the network is up, and wttr.in drops out
+    // now and then. Without a retry the widget keeps its placeholder until the
+    // next scheduled fetch, ten minutes later by default.
+    property int retryCount: 0
+    readonly property int maxRetries: 6
 
     onUseUSCSChanged: {
         root.getData();
@@ -41,8 +46,8 @@ Singleton {
         precip: 0,
         visib: 0,
         press: 0,
-        temp: 0,
-        tempFeelsLike: 0,
+        temp: "--°",
+        tempFeelsLike: "--°",
         lastRefresh: 0,
     })
 
@@ -113,17 +118,41 @@ Singleton {
         command: ["bash", "-c", ""]
         stdout: StdioCollector {
             onStreamFinished: {
-                if (text.length === 0)
+                if (text.length === 0) {
+                    root.scheduleRetry("empty response");
                     return;
+                }
                 try {
                     const parsedData = JSON.parse(text);
                     root.refineData(parsedData);
+                    root.retryCount = 0;
+                    retryTimer.stop();
                     // console.info(`[ data: ${JSON.stringify(parsedData)}`);
                 } catch (e) {
                     console.error(`[WeatherService] ${e.message}`);
+                    root.scheduleRetry(e.message);
                 }
             }
         }
+    }
+
+    // Back off 5s, 10s, 20s... so an offline machine is not hammered, but a
+    // blip of a few seconds does not cost the whole fetch interval
+    function scheduleRetry(reason) {
+        if (retryTimer.running) return; // fetches at startup can fail together
+        if (root.retryCount >= root.maxRetries) {
+            console.warn(`[WeatherService] Giving up after ${root.retryCount} retries (${reason})`);
+            return;
+        }
+        retryTimer.interval = 5000 * Math.pow(2, root.retryCount);
+        root.retryCount++;
+        console.warn(`[WeatherService] Fetch failed (${reason}), retry ${root.retryCount}/${root.maxRetries} in ${retryTimer.interval / 1000}s`);
+        retryTimer.restart();
+    }
+
+    Timer {
+        id: retryTimer
+        onTriggered: root.getData()
     }
 
     PositionSource {
